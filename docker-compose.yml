@@ -1,0 +1,153 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # Infrastructure Services
+  # ============================================
+
+  mongodb:
+    image: mongo:4.4
+    container_name: agri-mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - agri-network
+    healthcheck:
+      test: ["CMD", "mongo", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  tendermint:
+    image: tendermint/tendermint:v0.31.5
+    container_name: agri-tendermint
+    ports:
+      - "26656:26656"
+      - "26657:26657"
+    entrypoint: ''
+    command: sh -c "tendermint init && tendermint node --consensus.create_empty_blocks=false --proxy_app=tcp://bigchaindb:26658"
+    networks:
+      - agri-network
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  bigchaindb:
+    image: bigchaindb/bigchaindb:2.2.2
+    container_name: agri-bigchaindb
+    ports:
+      - "9984:9984"
+      - "9985:9985"
+      - "26658:26658"
+    environment:
+      BIGCHAINDB_DATABASE_HOST: mongodb
+      BIGCHAINDB_DATABASE_PORT: 27017
+      BIGCHAINDB_SERVER_BIND: 0.0.0.0:9984
+      BIGCHAINDB_WSSERVER_HOST: 0.0.0.0
+      BIGCHAINDB_WSSERVER_PORT: 9985
+      BIGCHAINDB_TENDERMINT_HOST: tendermint
+      BIGCHAINDB_TENDERMINT_PORT: 26657
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - agri-network
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3.11-management
+    container_name: agri-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - agri-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================
+  # Application Services
+  # ============================================
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: agri-api
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: development
+      DEBUG: "true"
+      BIGCHAINDB_ROOT_URL: http://bigchaindb:9984
+      MONGODB_URL: mongodb://mongodb:27017
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      JWT_SECRET_KEY: dev-secret-change-in-production
+    depends_on:
+      - bigchaindb
+      - rabbitmq
+    networks:
+      - agri-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: agri-dashboard
+    ports:
+      - "80:80"
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000/api/v1
+    depends_on:
+      - api
+    networks:
+      - agri-network
+    restart: unless-stopped
+
+  simulator:
+    build:
+      context: ./simulator
+      dockerfile: Dockerfile
+    container_name: agri-simulator
+    environment:
+      API_URL: http://api:8000
+      BIGCHAINDB_URL: http://bigchaindb:9984
+      MQTT_BROKER: rabbitmq
+      MQTT_PORT: 5672
+      TRANSMISSION_MODE: http
+      INTERVAL: 60
+    depends_on:
+      - api
+      - bigchaindb
+    networks:
+      - agri-network
+    profiles:
+      - simulator
+    restart: unless-stopped
+
+networks:
+  agri-network:
+    driver: bridge
+
+volumes:
+  mongodb_data:
+  rabbitmq_data:

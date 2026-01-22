@@ -1,0 +1,58 @@
+version: '3.8'
+
+# Test configuration - extends the main docker-compose.yml
+# Usage: docker-compose -f docker-compose.yml -f docker-compose.test.yml up
+
+services:
+  api:
+    environment:
+      APP_ENV: test
+      DEBUG: "true"
+
+  # Test runner service
+  test-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: agri-test-api
+    command: pytest -v --tb=short
+    environment:
+      APP_ENV: test
+      BIGCHAINDB_ROOT_URL: http://bigchaindb:9984
+      MONGODB_URL: mongodb://mongodb:27017
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+    depends_on:
+      - mongodb
+      - bigchaindb
+      - rabbitmq
+    networks:
+      - agri-network
+    profiles:
+      - test
+
+  test-dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+      target: build
+    container_name: agri-test-dashboard
+    command: npm run test
+    networks:
+      - agri-network
+    profiles:
+      - test
+
+  test-simulator:
+    build:
+      context: ./simulator
+      dockerfile: Dockerfile
+    container_name: agri-test-simulator
+    command: pytest -v tests/
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      - api
+    networks:
+      - agri-network
+    profiles:
+      - test
